@@ -97,12 +97,14 @@ kbd { font-family: var(--font-body); font-weight: 800; font-size: 12px; backgrou
         移動 <kbd>←</kbd><kbd>→</kbd> / <kbd>A</kbd><kbd>D</kbd><br>
         ジャンプ <kbd>Space</kbd> / <kbd>Z</kbd> / <kbd>↑</kbd><br>
         おなら <kbd>X</kbd> / <kbd>Shift</kbd>（長押しで噴射し続ける）<br>
-        攻撃 <kbd>C</kbd>（連打で 杖→ヒップ→おなら の3段コンボ）<br>
+        攻撃 <kbd>C</kbd>（地上で連打すると 杖→ヒップ→おなら の3段コンボ）<br>
+        ヒップドロップ 空中で <kbd>C</kbd> か <kbd>↓</kbd>（着地直後に おなら でブラスト）<br>
         調整画面 <kbd>P</kbd>　やり直す <kbd>R</kbd>
       </div>
       <div><b>スマホ</b><br>
         左下の ◀ ▶ で移動<br>
         右下のボタンでジャンプ・おなら・攻撃<br>
+        <b>空中</b>で攻撃 → ヒップドロップ<br>
         <b>地上</b>でおなら → おならジャンプ<br>
         <b>地上</b>で ◀▶＋おなら → おならダッシュ<br>
         <b>空中</b>でおなら長押し → 下に噴射して上昇
@@ -222,6 +224,8 @@ let sp = null;
     stateData.setMix('jump_loop', 'fall_start', .12);
     stateData.setMix('attack_staff', 'attack_hip', .03);
     stateData.setMix('attack_hip', 'attack_fart', .03);
+    stateData.setMix('hipdrop_start', 'hipdrop_fall', 0);
+    stateData.setMix('hipdrop_fall', 'hipdrop_land', 0);
     const state = new spine.AnimationState(stateData);
     state.setAnimation(0, 'idle', true);
     const renderer = new spine.SkeletonRenderer(ctx);
@@ -236,6 +240,7 @@ function updateSpine(dt) {
   const p = player, st = sp.state;
   let want;
   if (p.atk) want = sp.cur; // 攻撃アニメは startAttack で再生済み
+  else if (p.hd) want = 'hipdrop_' + p.hd.phase;
   else if (p.hurtT > 0) want = 'hurt';
   else if (p.pusuT > 0) want = p.pusuKind === 'dash' ? 'pusu_dash' : 'pusu';
   else if (p.dashAnimT > 0) want = 'fart_dash';
@@ -245,12 +250,12 @@ function updateSpine(dt) {
   if (want !== sp.cur) {
     const two = { fart_air: ['fart_start', 'fart_air'], jump: ['jump_start', 'jump_loop'], fall: ['fall_start', 'fall_loop'] }[want];
     if (two) { st.setAnimation(0, two[0], false); st.addAnimation(0, two[1], true, 0); }
-    else st.setAnimation(0, want, !['pusu', 'pusu_dash', 'hurt', 'fart_dash'].includes(want));
+    else st.setAnimation(0, want, !['pusu', 'pusu_dash', 'hurt', 'fart_dash', 'hipdrop_start', 'hipdrop_land'].includes(want));
     if (!['idle', 'run', 'jump', 'fall'].includes(want)) st.clearTrack(1);
     sp.cur = want;
   }
   const e0 = st.getCurrent(0);
-  if (e0) e0.timeScale = want === 'run' ? clamp(Math.abs(p.vx) / P.moveSpeed, .6, 1.8) : 1;
+  if (e0) e0.timeScale = want === 'run' ? clamp(Math.abs(p.vx) / P.moveSpeed, .6, 1.8) : want === 'hipdrop_start' ? .6667 / HD.startTime : 1;
   // まばたき（噴射中は ＞＜ の顔なのでしない）
   sp.blinkT -= dt;
   if (sp.blinkT <= 0) {
@@ -451,6 +456,8 @@ window.addEventListener('keydown', e => {
   if (e.repeat) return;
   keys.add(e.code);
   if (KEY_ATK.includes(e.code) && running) atkQueued = true;
+  if (KEY_FART.includes(e.code) && running) fartQueued = true;
+  if ((e.code === 'ArrowDown' || e.code === 'KeyS') && running && player && !player.onGround) downQueued = true;
   if (e.code === 'KeyP') togglePanel();
   if (e.code === 'KeyR') resetGame();
   if (e.code === 'Enter' && !startEl.hidden) startGame();
@@ -470,6 +477,7 @@ bindHold(document.getElementById('btnJump'), 'jump');
 bindHold(document.getElementById('btnFart'), 'fart');
 bindHold(document.getElementById('btnAtk'), 'atk');
 document.getElementById('btnAtk').addEventListener('pointerdown', () => { if (running) atkQueued = true; });
+document.getElementById('btnFart').addEventListener('pointerdown', () => { if (running) fartQueued = true; });
 // 十字キー：指をすべらせて左右を切り替えられる
 (() => {
   const pad = document.getElementById('dpad'), L = document.getElementById('padL'), Rr = document.getElementById('padR');
@@ -512,7 +520,8 @@ function readInput() {
 }
 
 // ===================== ゲーム状態 =====================
-let player, enemies, puffs, parts, texts, cam, gauge, gaugeFlash, timer, cleared, running = false, prevInp = {}, jumpBuffer = 0, fartQueued = false, atkQueued = false;
+let shake = 0;
+let player, enemies, puffs, parts, texts, cam, gauge, gaugeFlash, timer, cleared, running = false, prevInp = {}, jumpBuffer = 0, fartQueued = false, atkQueued = false, downQueued = false;
 
 function makeEnemy(d) { return { x: d.x - 18, y: d.y - 26, w: 36, h: 26, vx: 55 * (Math.random() < .5 ? -1 : 1), vy: 0, hp: 3, inv: 0, flash: 0, dead: false, respawn: 0, def: d, t: Math.random() * 10 }; }
 
@@ -608,6 +617,7 @@ const COMBO = [
   { anim: 'attack_fart',  dur: .4667, hit: .1333, open: 99 },
 ];
 const COMBO_FART_COST = 12;
+const COMBO_GRACE = .35; // アニメ終了後に次の段を受け付ける時間（秒）
 
 function startAttack(stage) {
   const p = player;
@@ -666,7 +676,77 @@ function updateAttack(dt) {
     }
   }
   if (a.queued && a.t >= c.open && a.stage < 2) { startAttack(a.stage + 1); return; }
-  if (a.t >= c.dur) p.atk = null;
+  if (a.t >= c.dur) {
+    p.atk = null;
+    // アニメが終わったあとも少しの間は次の段につなげられる
+    if (a.stage < 2) p.comboGrace = { next: a.stage + 1, t: COMBO_GRACE };
+  }
+}
+
+// ===================== ヒップドロップ =====================
+// 空中で 攻撃（スマホ）または ↓（PC）→ 一瞬止まって回転 → 急降下 → 着地の衝撃。
+// 着地直後に おなら を押すと「ヒップドロップ・ブラスト」で高く跳ね上がる。
+const HD = { startTime: .36, fallV: 1050, landTime: .4, blastWindow: .3, blastCost: 18, blastV: 900, radius: 95 };
+
+function startHipdrop() {
+  const p = player;
+  stopThrust(); p.dashT = 0; p.jumping = false;
+  p.hd = { phase: 'start', t: 0 };
+  p.vx = 0; p.vy = 0;
+  tone('sine', 300, 600, .18, .1);
+}
+function hipdropLand() {
+  const p = player;
+  p.hd = { phase: 'land', t: 0 };
+  shake = .25;
+  sfxBump(); tone('square', 120, 50, .2, .12);
+  const cx = p.x + p.w / 2, fy = p.y + p.h;
+  addParts(cx, fy, 14, '#c9b48a', 260);
+  for (const e of enemies) {
+    if (e.dead) continue;
+    const ex = e.x + e.w / 2;
+    if (Math.abs(ex - cx) < HD.radius && Math.abs((e.y + e.h) - fy) < 40) hurtEnemy(e, 2, 'ずしん', '#fff3a0', Math.sign(ex - cx) * 30);
+  }
+  addText(cx, p.y - 10, 'ドスン！', '#fff3a0', 22, .7, -40);
+}
+function updateHipdrop(dt, inp) {
+  const p = player, h = p.hd;
+  h.t += dt;
+  if (h.phase === 'start') {
+    if (h.t >= HD.startTime) { h.phase = 'fall'; h.t = 0; }
+  } else if (h.phase === 'fall') {
+    // 落下中に敵を踏んだらダメージを与えて跳ね返る
+    for (const e of enemies) {
+      if (!e.dead && overlap(p, e)) {
+        hurtEnemy(e, 2, 'ずしん', '#fff3a0', 0);
+        p.hd = null; p.vy = -560; p.inv = Math.max(p.inv, .3); shake = .12;
+        return;
+      }
+    }
+  } else if (h.phase === 'land') {
+    if (fartQueued) {
+      fartQueued = false;
+      if (h.t <= HD.blastWindow) { hipdropBlast(); return; }
+    }
+    if (h.t >= HD.landTime) p.hd = null;
+  }
+}
+function hipdropBlast() {
+  const p = player;
+  if (OPTS.infinite) gauge = GAUGE_MAX;
+  if (gauge < HD.blastCost) { p.hd = null; pusu(); return; }
+  gauge -= HD.blastCost;
+  p.hd = null;
+  const cx = p.x + p.w / 2, fy = p.y + p.h - 6;
+  for (let i = 0; i < 22; i++) { const sgn = i % 2 ? 1 : -1; spawnPuff(cx + sgn * rand(0, 10), fy, sgn * rand(150, 460), rand(-30, 10), { size: 1.2 }); }
+  for (const e of enemies) {
+    if (e.dead) continue;
+    const ex = e.x + e.w / 2;
+    if (Math.abs(ex - cx) < HD.radius * 1.6 && Math.abs((e.y + e.h) - (p.y + p.h)) < 50) hurtEnemy(e, 1, 'くさっ！', '#c8f07a', Math.sign(ex - cx) * 40);
+  }
+  p.vy = -HD.blastV; p.onGround = false; p.coyote = 0; shake = .2;
+  addText(cx, p.y - 20, 'ブラスト！', '#ffe76a', 24, .9, -50);
+  startThrust(fartVoice(0, 1.3));
 }
 
 // ===================== 更新 =====================
@@ -681,13 +761,30 @@ function updatePlayer(dt, inp) {
   if (p.atk) {
     updateAttack(dt);
     fartQueued = false; jumpBuffer = 0;
-  } else if (atkQueued) {
-    atkQueued = false;
-    if (!p.thrusting && p.dashT <= 0 && p.hurtT <= 0) { if (dir !== 0) p.facing = dir; startAttack(0); }
+  } else if (p.hd) {
+    atkQueued = false; downQueued = false;
+  } else if (atkQueued || downQueued) {
+    const byDown = downQueued && !atkQueued;
+    atkQueued = false; downQueued = false;
+    if (p.hurtT <= 0 && p.dashT <= 0) {
+      if (!p.onGround) startHipdrop();
+      else if (!byDown && !p.thrusting) {
+        const g = p.comboGrace;
+        if (g && g.t > 0) startAttack(g.next);
+        else { if (dir !== 0) p.facing = dir; startAttack(0); }
+        p.comboGrace = null;
+      }
+    }
   }
+  if (p.comboGrace) { p.comboGrace.t -= dt; if (p.comboGrace.t <= 0 || dir !== 0 || !p.onGround) p.comboGrace = null; }
+
+  // ヒップドロップ
+  if (p.hd) { updateHipdrop(dt, inp); }
 
   // 横移動
-  if (p.atk) {
+  if (p.hd) {
+    p.vx = 0;
+  } else if (p.atk) {
     p.vx = approach(p.vx, 0, (p.onGround ? 900 : 200) * dt);
   } else if (p.dashT > 0) {
     p.dashT -= dt; p.vx *= Math.exp(-1.2 * dt);
@@ -699,8 +796,10 @@ function updatePlayer(dt, inp) {
     else p.vx = approach(p.vx, target, (p.onGround ? P.groundAccel : P.airAccel) * dt);
     if (dir !== 0) p.facing = dir;
   }
+  if (dir !== 0 && !p.atk && !p.hd) p.look = dir; // カメラの先読み方向は移動入力だけで決める（振り向きでは動かさない）
 
   // ジャンプ（先行入力とコヨーテタイム付き）
+  if (p.hd) jumpBuffer = 0;
   if (jumpBuffer > 0 && p.coyote > 0) {
     p.vy = -P.jumpV; p.coyote = 0; jumpBuffer = 0; p.jumping = true; p.onGround = false; sfxJump();
   }
@@ -708,7 +807,7 @@ function updatePlayer(dt, inp) {
   if (p.vy >= 0) p.jumping = false;
 
   // おなら
-  if (fartQueued) { fartQueued = false; doFart(dir); }
+  if (fartQueued && !p.hd) { fartQueued = false; doFart(dir); }
   if (p.thrusting) {
     if (OPTS.infinite) gauge = GAUGE_MAX;
     if (!inp.fart) stopThrust();
@@ -726,11 +825,14 @@ function updatePlayer(dt, inp) {
   }
 
   // 重力と移動
-  p.vy = Math.min(p.vy + (p.dashT > 0 ? 0 : P.gravity) * dt, 1100);
+  if (p.hd && p.hd.phase === 'start') p.vy = 0;
+  else if (p.hd && p.hd.phase === 'fall') p.vy = HD.fallV;
+  else p.vy = Math.min(p.vy + (p.dashT > 0 ? 0 : P.gravity) * dt, 1100);
   const vyBefore = p.vy;
   moveAndCollide(p, dt);
   if (p.hitWall && p.dashT > 0) p.dashT = 0;
 
+  if (p.hd && p.hd.phase === 'fall' && p.onGround) hipdropLand();
   if (p.onGround && !p.wasGround) {
     p.land = .12;
     if (vyBefore > 500) addParts(p.x + p.w / 2, p.y + p.h, 6, '#c9b48a', 120);
@@ -749,7 +851,7 @@ function updatePlayer(dt, inp) {
   // 落下
   if (p.y > WORLD_H + 150) {
     stopThrust();
-    p.x = p.safe.x; p.y = p.safe.y; p.vx = p.vy = 0; p.dashT = 0; p.inv = 1;
+    p.x = p.safe.x; p.y = p.safe.y; p.vx = p.vy = 0; p.dashT = 0; p.inv = 1; p.hd = null; p.atk = null;
     gauge = GAUGE_MAX;
     addText(p.x + p.w / 2, p.y - 20, 'もう一回！', '#fff8e6', 22, 1.2, -30);
   }
@@ -784,9 +886,9 @@ function updateEnemies(dt) {
       }
     }
     // プレイヤーと接触したら弾かれる
-    if (!e.dead && p.inv <= 0 && overlap(p, e)) {
+    if (!e.dead && p.inv <= 0 && !(p.hd && p.hd.phase !== 'land') && overlap(p, e)) {
       const s = Math.sign((p.x + p.w / 2) - (e.x + e.w / 2)) || 1;
-      p.vx = s * 340; p.vy = -320; p.dashT = 0; p.inv = 1; p.hurtT = .4; p.jumping = false; p.atk = null; stopThrust();
+      p.vx = s * 340; p.vy = -320; p.dashT = 0; p.inv = 1; p.hurtT = .4; p.jumping = false; p.atk = null; p.hd = null; stopThrust();
       addText(p.x + p.w / 2, p.y - 10, 'いたっ', '#ff9b9b', 16, .7, -50); sfxBump();
     }
   }
@@ -813,7 +915,7 @@ function updateFx(dt) {
 
 function updateCamera(dt) {
   const p = player;
-  const tx = clamp(p.x + p.w / 2 - VIEW_W / 2 + p.facing * 70, 0, WORLD_W - VIEW_W);
+  const tx = clamp(p.x + p.w / 2 - VIEW_W / 2 + (p.look || 1) * 70, 0, WORLD_W - VIEW_W);
   // スマホではボタンが下に重なるので、キャラを少し上に映す
   const ty = isTouch ? clamp(p.y + p.h / 2 - VIEW_H * .42, -120, WORLD_H - VIEW_H + 130)
                      : clamp(p.y + p.h / 2 - VIEW_H * .55, -120, WORLD_H - VIEW_H);
@@ -978,11 +1080,6 @@ function drawPlayer() {
   else { ctx.fillStyle = '#222'; ctx.fillRect(-16, -50, 32, 50); }
   ctx.restore();
   }
-  if (p.pusuT > 0) {
-    ctx.fillStyle = '#7ec8ff';
-    const dx = cx + p.facing * 22, dy = p.y + 6 + (1 - p.pusuT) * 10;
-    ctx.beginPath(); ctx.moveTo(dx, dy - 8); ctx.quadraticCurveTo(dx + 6, dy + 2, dx, dy + 4); ctx.quadraticCurveTo(dx - 6, dy + 2, dx, dy - 8); ctx.fill();
-  }
   if (OPTS.hitbox) {
     ctx.strokeStyle = '#0f0'; ctx.lineWidth = 1; ctx.strokeRect(p.x, p.y, p.w, p.h);
     const b = butt(); ctx.fillStyle = '#f0f'; ctx.fillRect(b.x - 2, b.y - 2, 4, 4);
@@ -1031,7 +1128,8 @@ function render() {
   ctx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
   drawBackground();
   ctx.save();
-  ctx.translate(-Math.round(cam.x), -Math.round(cam.y));
+  const sx = shake > 0 ? rand(-1, 1) * shake * 24 : 0, sy = shake > 0 ? rand(-1, 1) * shake * 24 : 0;
+  ctx.translate(-Math.round(cam.x) + sx, -Math.round(cam.y) + sy);
   for (const sg of signs) drawSign(sg);
   for (const o of oneways) drawOneway(o);
   for (const s of solids) if (s.x < cam.x + VIEW_W && s.x + s.w > cam.x) drawSolid(s);
@@ -1055,7 +1153,7 @@ function frame(now) {
   if (running) {
     const inp = readInput();
     if (inp.jump && !prevInp.jump) jumpBuffer = .1;
-    if (inp.fart && !prevInp.fart) fartQueued = true;
+    if (inp.fart && !prevInp.fart && !anyKey(KEY_FART) && !touchState.fart) fartQueued = true; // ゲームパッド
     if (inp.atk && !prevInp.atk && !touchState.atk && !anyKey(KEY_ATK)) atkQueued = true; // ゲームパッド
     prevInp = inp;
     acc += dt;
@@ -1067,6 +1165,7 @@ function frame(now) {
     }
     if (!cleared) timer += dt;
     updateCamera(dt);
+    shake = Math.max(0, shake - dt);
   }
   render();
   requestAnimationFrame(frame);
