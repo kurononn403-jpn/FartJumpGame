@@ -46,6 +46,7 @@ body { font-family: var(--font-body); -webkit-user-select: none; user-select: no
 #btnJump { right: calc(max(14px, env(safe-area-inset-right, 0px)) + 100px); bottom: calc(env(safe-area-inset-bottom, 0px) + 12px); }
 #btnFart { right: max(14px, env(safe-area-inset-right, 0px)); bottom: calc(env(safe-area-inset-bottom, 0px) + 70px); background: rgba(181,154,28,.45); border-color: var(--gas); }
 #btnFart.on { background: rgba(233,210,74,.6); }
+#btnAtk { right: calc(max(14px, env(safe-area-inset-right, 0px)) + 204px); bottom: calc(env(safe-area-inset-bottom, 0px) + 40px); width: 76px; height: 76px; }
 
 /* スタート画面・クリア画面 */
 .start { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; background: rgba(15, 11, 32, .78); padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 16px; overflow-y: auto; }
@@ -84,6 +85,7 @@ kbd { font-family: var(--font-body); font-weight: 800; font-size: 12px; backgrou
   <div class="dpad" id="dpad"><span id="padL">◀</span><span id="padR">▶</span></div>
   <div class="abtn" id="btnJump">ジャンプ</div>
   <div class="abtn" id="btnFart">おなら</div>
+  <div class="abtn" id="btnAtk">攻撃</div>
 </div>
 
 <div class="start" id="start">
@@ -95,11 +97,12 @@ kbd { font-family: var(--font-body); font-weight: 800; font-size: 12px; backgrou
         移動 <kbd>←</kbd><kbd>→</kbd> / <kbd>A</kbd><kbd>D</kbd><br>
         ジャンプ <kbd>Space</kbd> / <kbd>Z</kbd> / <kbd>↑</kbd><br>
         おなら <kbd>X</kbd> / <kbd>Shift</kbd>（長押しで噴射し続ける）<br>
+        攻撃 <kbd>C</kbd>（連打で 杖→ヒップ→おなら の3段コンボ）<br>
         調整画面 <kbd>P</kbd>　やり直す <kbd>R</kbd>
       </div>
       <div><b>スマホ</b><br>
         左下の ◀ ▶ で移動<br>
-        右下のボタンでジャンプとおなら<br>
+        右下のボタンでジャンプ・おなら・攻撃<br>
         <b>地上</b>でおなら → おならジャンプ<br>
         <b>地上</b>で ◀▶＋おなら → おならダッシュ<br>
         <b>空中</b>でおなら長押し → 下に噴射して上昇
@@ -217,6 +220,8 @@ let sp = null;
     stateData.setMix('jump_start', 'jump_loop', 0);
     stateData.setMix('fall_start', 'fall_loop', 0);
     stateData.setMix('jump_loop', 'fall_start', .12);
+    stateData.setMix('attack_staff', 'attack_hip', .03);
+    stateData.setMix('attack_hip', 'attack_fart', .03);
     const state = new spine.AnimationState(stateData);
     state.setAnimation(0, 'idle', true);
     const renderer = new spine.SkeletonRenderer(ctx);
@@ -230,15 +235,17 @@ function updateSpine(dt) {
   if (!sp) return;
   const p = player, st = sp.state;
   let want;
-  if (p.hurtT > 0) want = 'hurt';
-  else if (p.pusuT > 0) want = 'pusu';
-  else if (p.thrusting || p.dashT > 0) want = 'fart_air';
+  if (p.atk) want = sp.cur; // 攻撃アニメは startAttack で再生済み
+  else if (p.hurtT > 0) want = 'hurt';
+  else if (p.pusuT > 0) want = p.pusuKind === 'dash' ? 'pusu_dash' : 'pusu';
+  else if (p.dashAnimT > 0) want = 'fart_dash';
+  else if (p.thrusting) want = 'fart_air';
   else if (p.onGround) want = Math.abs(p.vx) > 30 ? 'run' : 'idle';
   else want = p.vy < 0 ? 'jump' : 'fall';
   if (want !== sp.cur) {
     const two = { fart_air: ['fart_start', 'fart_air'], jump: ['jump_start', 'jump_loop'], fall: ['fall_start', 'fall_loop'] }[want];
     if (two) { st.setAnimation(0, two[0], false); st.addAnimation(0, two[1], true, 0); }
-    else st.setAnimation(0, want, !(want === 'pusu' || want === 'hurt'));
+    else st.setAnimation(0, want, !['pusu', 'pusu_dash', 'hurt', 'fart_dash'].includes(want));
     if (!['idle', 'run', 'jump', 'fall'].includes(want)) st.clearTrack(1);
     sp.cur = want;
   }
@@ -433,16 +440,17 @@ function sfxClear() { [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => t
 
 // ===================== 入力 =====================
 const keys = new Set();
-const touchState = { left: false, right: false, jump: false, fart: false };
+const touchState = { left: false, right: false, jump: false, fart: false, atk: false };
 const KEY_LEFT = ['ArrowLeft', 'KeyA'], KEY_RIGHT = ['ArrowRight', 'KeyD'];
-const KEY_JUMP = ['Space', 'KeyZ', 'ArrowUp', 'KeyW'], KEY_FART = ['KeyX', 'ShiftLeft', 'ShiftRight', 'KeyK'];
+const KEY_JUMP = ['Space', 'KeyZ', 'ArrowUp', 'KeyW'], KEY_FART = ['KeyX', 'ShiftLeft', 'ShiftRight', 'KeyK'], KEY_ATK = ['KeyC', 'KeyJ'];
 const anyKey = list => list.some(k => keys.has(k));
 window.addEventListener('keydown', e => {
   if (e.target && e.target.tagName === 'INPUT') return;
   ensureAudio();
-  if ([...KEY_LEFT, ...KEY_RIGHT, ...KEY_JUMP, ...KEY_FART, 'ArrowDown'].includes(e.code)) e.preventDefault();
+  if ([...KEY_LEFT, ...KEY_RIGHT, ...KEY_JUMP, ...KEY_FART, ...KEY_ATK, 'ArrowDown'].includes(e.code)) e.preventDefault();
   if (e.repeat) return;
   keys.add(e.code);
+  if (KEY_ATK.includes(e.code) && running) atkQueued = true;
   if (e.code === 'KeyP') togglePanel();
   if (e.code === 'KeyR') resetGame();
   if (e.code === 'Enter' && !startEl.hidden) startGame();
@@ -460,6 +468,8 @@ function bindHold(el, key) {
 }
 bindHold(document.getElementById('btnJump'), 'jump');
 bindHold(document.getElementById('btnFart'), 'fart');
+bindHold(document.getElementById('btnAtk'), 'atk');
+document.getElementById('btnAtk').addEventListener('pointerdown', () => { if (running) atkQueued = true; });
 // 十字キー：指をすべらせて左右を切り替えられる
 (() => {
   const pad = document.getElementById('dpad'), L = document.getElementById('padL'), Rr = document.getElementById('padR');
@@ -486,6 +496,7 @@ function readInput() {
     right: anyKey(KEY_RIGHT) || touchState.right,
     jump: anyKey(KEY_JUMP) || touchState.jump,
     fart: anyKey(KEY_FART) || touchState.fart,
+    atk: anyKey(KEY_ATK) || touchState.atk,
   };
   const pads = navigator.getGamepads ? navigator.getGamepads() : [];
   for (const gp of pads) {
@@ -494,13 +505,14 @@ function readInput() {
     if (gp.axes[0] < -.4 || b(14)) inp.left = true;
     if (gp.axes[0] > .4 || b(15)) inp.right = true;
     if (b(0)) inp.jump = true;
-    if (b(1) || b(2) || b(5) || b(7)) inp.fart = true;
+    if (b(1) || b(5) || b(7)) inp.fart = true;
+    if (b(2) || b(3)) inp.atk = true;
   }
   return inp;
 }
 
 // ===================== ゲーム状態 =====================
-let player, enemies, puffs, parts, texts, cam, gauge, gaugeFlash, timer, cleared, running = false, prevInp = {}, jumpBuffer = 0, fartQueued = false;
+let player, enemies, puffs, parts, texts, cam, gauge, gaugeFlash, timer, cleared, running = false, prevInp = {}, jumpBuffer = 0, fartQueued = false, atkQueued = false;
 
 function makeEnemy(d) { return { x: d.x - 18, y: d.y - 26, w: 36, h: 26, vx: 55 * (Math.random() < .5 ? -1 : 1), vy: 0, hp: 3, inv: 0, flash: 0, dead: false, respawn: 0, def: d, t: Math.random() * 10 }; }
 
@@ -543,12 +555,14 @@ function startThrust(voice) {
 }
 function stopThrust() { const p = player; p.thrusting = false; if (p.voice) { p.voice.stop(.15); p.voice = null; } }
 
-function pusu() {
+function pusu(kind) {
   const p = player;
   gaugeFlash = .7;
   if (p.pusuCD > 0) return;
-  p.pusuCD = P.pusuCD; p.pusuT = .7;
-  p.vy = p.onGround ? -P.pusuV * .7 : -P.pusuV;
+  p.pusuCD = P.pusuCD; p.pusuT = .7; p.pusuKind = kind || '';
+  if (kind === 'dash') { p.vx = p.facing * 160; p.vy = -60; }
+  else if (kind === 'combo') { p.vy = p.onGround ? 0 : -P.pusuV * .5; }
+  else p.vy = p.onGround ? -P.pusuV * .7 : -P.pusuV;
   p.jumping = false;
   sfxPusu();
   const b = butt();
@@ -562,10 +576,11 @@ function doFart(dir) {
   const b = butt();
   if (p.onGround) {
     if (dir !== 0) {
-      if (gauge < P.dashCost) return pusu();
+      p.facing = dir;
+      if (gauge < P.dashCost) return pusu('dash');
       gauge -= P.dashCost;
       stopThrust();
-      p.facing = dir; p.dashDir = dir; p.dashT = P.dashTime; p.vx = dir * P.dashV; p.vy = -40; p.jumping = false;
+      p.dashDir = dir; p.dashT = P.dashTime; p.dashAnimT = .37; p.vx = dir * P.dashV; p.vy = -40; p.jumping = false;
       const v = fartVoice(.45, 1);
       addText(b.x - dir * 20, b.y - 4, v.name, '#ffe76a', 20, .8, -40);
       for (let i = 0; i < 8; i++) spawnPuff(b.x, b.y, -dir * rand(120, 260), rand(-40, 20));
@@ -585,16 +600,96 @@ function doFart(dir) {
   }
 }
 
+// ===================== 3段コンボ =====================
+// 時間はSpineのアニメ（attack_staff / attack_hip / attack_fart）のイベント位置に合わせている
+const COMBO = [
+  { anim: 'attack_staff', dur: .30,  hit: .10,  open: .1667 },
+  { anim: 'attack_hip',   dur: .3667, hit: .1333, open: .2333 },
+  { anim: 'attack_fart',  dur: .4667, hit: .1333, open: 99 },
+];
+const COMBO_FART_COST = 12;
+
+function startAttack(stage) {
+  const p = player;
+  const c = COMBO[stage];
+  // 2段目でくるっと振り向き、おしりを敵に向ける
+  if (stage === 1) p.facing = -p.facing;
+  p.atk = { stage, t: 0, did: false, queued: false, hitList: new Set() };
+  if (stage === 0 && p.onGround) p.vx = p.facing * 80;
+  if (sp) { sp.state.setAnimation(0, c.anim, false); sp.cur = c.anim + stage; sp.state.clearTrack(1); }
+}
+
+function hurtEnemy(e, dmg, text, color, kx) {
+  e.hp -= dmg; e.inv = P.smokeDmgInterval; e.flash = .15; sfxHit();
+  addText(e.x + e.w / 2, e.y - 6, e.hp > 0 ? text : 'うぇ〜', color, 16, .7, -60);
+  e.vy = -220;
+  if (kx) { const ox = e.x; e.x += kx; if (solids.some(so => overlap(e, so))) e.x = ox; } // 壁にめり込ませない
+  if (e.hp <= 0) { e.dead = true; e.respawn = 5; addParts(e.x + e.w / 2, e.y + e.h / 2, 14, '#8fd6c8', 260); sfxPop(); }
+}
+
+function attackHit(box, dmg, text, kx) {
+  for (const e of enemies) {
+    if (e.dead || player.atk.hitList.has(e) || !overlap(box, e)) continue;
+    player.atk.hitList.add(e);
+    hurtEnemy(e, dmg, text, '#fff3a0', kx);
+    addParts(e.x + e.w / 2, e.y + e.h / 2, 6, '#ffd84a', 180);
+  }
+}
+
+function updateAttack(dt) {
+  const p = player, a = p.atk, c = COMBO[a.stage];
+  a.t += dt;
+  if (atkQueued) { atkQueued = false; a.queued = true; }
+  const cx = p.x + p.w / 2;
+  if (!a.did && a.t >= c.hit) {
+    a.did = true;
+    if (a.stage === 0) {
+      // 杖：前方
+      attackHit({ x: p.facing > 0 ? cx + 4 : cx - 58, y: p.y - 14, w: 54, h: p.h + 14 }, 1, 'ぽかっ', p.facing * 10);
+      tone('square', 520, 260, .08, .08);
+    } else if (a.stage === 1) {
+      // ヒップアタック：背中側（おしりのある側）
+      attackHit({ x: p.facing > 0 ? cx - 58 : cx + 4, y: p.y + 6, w: 54, h: p.h - 6 }, 1, 'ぼよん', -p.facing * 24);
+      tone('sine', 180, 90, .12, .14);
+    } else {
+      // おならフィニッシュ：おしりから後ろへ噴射、反動で前へ
+      if (OPTS.infinite) gauge = GAUGE_MAX;
+      if (gauge < COMBO_FART_COST) { pusu('combo'); }
+      else {
+        gauge -= COMBO_FART_COST;
+        const b = butt();
+        for (let i = 0; i < 12; i++) spawnPuff(b.x, b.y, -p.facing * rand(160, 380), rand(-60, 40), { size: 1.15 });
+        attackHit({ x: p.facing > 0 ? cx - 80 : cx + 4, y: p.y, w: 76, h: p.h }, 2, 'くさっ！', -p.facing * 30);
+        const v = fartVoice(.5, 1.2); addText(b.x - p.facing * 24, b.y - 6, v.name, '#ffe76a', 22, .8, -40);
+        p.vx = p.facing * 260; if (!p.onGround) p.vy = Math.min(p.vy, -120);
+      }
+    }
+  }
+  if (a.queued && a.t >= c.open && a.stage < 2) { startAttack(a.stage + 1); return; }
+  if (a.t >= c.dur) p.atk = null;
+}
+
 // ===================== 更新 =====================
 function updatePlayer(dt, inp) {
   const p = player;
   const dir = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
   p.coyote = p.onGround ? .08 : Math.max(0, p.coyote - dt);
   p.pusuCD = Math.max(0, p.pusuCD - dt); p.pusuT = Math.max(0, p.pusuT - dt);
-  p.inv = Math.max(0, p.inv - dt); p.hurtT = Math.max(0, (p.hurtT || 0) - dt); p.land = Math.max(0, p.land - dt);
+  p.inv = Math.max(0, p.inv - dt); p.hurtT = Math.max(0, (p.hurtT || 0) - dt); p.dashAnimT = Math.max(0, (p.dashAnimT || 0) - dt); p.land = Math.max(0, p.land - dt);
+
+  // 攻撃
+  if (p.atk) {
+    updateAttack(dt);
+    fartQueued = false; jumpBuffer = 0;
+  } else if (atkQueued) {
+    atkQueued = false;
+    if (!p.thrusting && p.dashT <= 0 && p.hurtT <= 0) { if (dir !== 0) p.facing = dir; startAttack(0); }
+  }
 
   // 横移動
-  if (p.dashT > 0) {
+  if (p.atk) {
+    p.vx = approach(p.vx, 0, (p.onGround ? 900 : 200) * dt);
+  } else if (p.dashT > 0) {
     p.dashT -= dt; p.vx *= Math.exp(-1.2 * dt);
     p.emitT -= dt;
     if (p.emitT <= 0) { p.emitT = P.smokeRate; const b = butt(); spawnPuff(b.x, b.y, -p.dashDir * rand(60, 160), rand(-30, 30)); }
@@ -683,10 +778,7 @@ function updateEnemies(dt) {
       for (const s of puffs) {
         if (!s.dmg) continue;
         if (circleRect(s.x, s.y, s.r * .8, e)) {
-          e.hp--; e.inv = P.smokeDmgInterval; e.flash = .15; sfxHit();
-          addText(e.x + e.w / 2, e.y - 6, e.hp > 0 ? 'くさっ！' : 'うぇ〜', '#c8f07a', 16, .7, -60);
-          if (e.onGround) e.vy = -180;
-          if (e.hp <= 0) { e.dead = true; e.respawn = 5; addParts(e.x + e.w / 2, e.y + e.h / 2, 14, '#8fd6c8', 260); sfxPop(); }
+          hurtEnemy(e, 1, 'くさっ！', '#c8f07a', 0);
           break;
         }
       }
@@ -694,7 +786,7 @@ function updateEnemies(dt) {
     // プレイヤーと接触したら弾かれる
     if (!e.dead && p.inv <= 0 && overlap(p, e)) {
       const s = Math.sign((p.x + p.w / 2) - (e.x + e.w / 2)) || 1;
-      p.vx = s * 340; p.vy = -320; p.dashT = 0; p.inv = 1; p.hurtT = .4; p.jumping = false; stopThrust();
+      p.vx = s * 340; p.vy = -320; p.dashT = 0; p.inv = 1; p.hurtT = .4; p.jumping = false; p.atk = null; stopThrust();
       addText(p.x + p.w / 2, p.y - 10, 'いたっ', '#ff9b9b', 16, .7, -50); sfxBump();
     }
   }
@@ -964,6 +1056,7 @@ function frame(now) {
     const inp = readInput();
     if (inp.jump && !prevInp.jump) jumpBuffer = .1;
     if (inp.fart && !prevInp.fart) fartQueued = true;
+    if (inp.atk && !prevInp.atk && !touchState.atk && !anyKey(KEY_ATK)) atkQueued = true; // ゲームパッド
     prevInp = inp;
     acc += dt;
     let n = 0;
@@ -1045,6 +1138,8 @@ const FONT_POP = '"Mochiy Pop One", "Hiragino Maru Gothic ProN", sans-serif';
 const FONT_BODY = '"M PLUS Rounded 1c", "Hiragino Maru Gothic ProN", sans-serif';
 if (document.fonts && document.fonts.load) { document.fonts.load('16px "Mochiy Pop One"'); document.fonts.load('16px "M PLUS Rounded 1c"'); }
 
+// 自動テスト用：状態の読み出し
+window.__pasyuto = { get player() { return player; }, get enemies() { return enemies; }, get gauge() { return gauge; }, set gauge(v) { gauge = v; } };
 resize();
 resetGame();
 requestAnimationFrame(frame);
